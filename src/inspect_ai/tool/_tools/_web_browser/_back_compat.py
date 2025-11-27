@@ -11,7 +11,7 @@ from inspect_ai._util.error import PrerequisiteError
 from inspect_ai._util.logger import warn_once
 from inspect_ai.tool import ToolError, ToolResult
 from inspect_ai.util import SandboxEnvironment, StoreModel, sandbox_with, store_as
-from inspect_ai.util._sandbox.docker.internal import (
+from inspect_ai.util._sandbox.container.internal import (
     INSPECT_WEB_BROWSER_IMAGE_DOCKERHUB_DEPRECATED,
 )
 

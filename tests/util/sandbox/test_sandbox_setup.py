@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from test_helpers.utils import skip_if_no_docker
+from test_helpers.utils import is_docker_installed, is_podman_installed
 
 from inspect_ai import Task, eval
 from inspect_ai.dataset import Sample
@@ -9,7 +9,7 @@ from inspect_ai.model import ModelOutput
 from inspect_ai.scorer import CORRECT, includes
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.util import sandbox
-from inspect_ai.util._sandbox.docker.config import is_dockerfile
+from inspect_ai.util._sandbox.container.config import is_dockerfile
 
 SANDBOX_SETUP_FILE = (Path(__file__).parent / "sandbox_setup.sh").as_posix()
 SANDBOX_SETUP_ERROR_FILE = (Path(__file__).parent / "sandbox_setup_error.sh").as_posix()
@@ -22,6 +22,16 @@ with open(SANDBOX_SETUP_FILE, "r") as f:
 
 SUCCESS = "FOUND"
 NOT_FOUND = "MISSING"
+
+
+def get_available_runtimes():
+    """Get list of available container runtimes for parameterization."""
+    runtimes = []
+    if is_docker_installed():
+        runtimes.append("docker")
+    if is_podman_installed():
+        runtimes.append("podman")
+    return runtimes
 
 
 @solver
@@ -52,9 +62,9 @@ def check_file(expected_content: str | None = None) -> Solver:
     return solve
 
 
-@skip_if_no_docker
 @pytest.mark.slow
-def test_docker_sandbox_setup():
+@pytest.mark.parametrize("runtime", get_available_runtimes())
+def test_sandbox_setup(runtime: str):
     def sample(file: str, target: str, setup: str) -> Sample:
         return Sample(
             input=f"Does the file '{file}' exist? Answer {SUCCESS} or {NOT_FOUND}",
@@ -74,7 +84,7 @@ def test_docker_sandbox_setup():
         dataset=dataset,
         solver=check_file(),
         scorer=includes(),
-        sandbox="docker",
+        sandbox=runtime,
     )
 
     log = eval(task, model="mockllm/model")[0]
@@ -84,9 +94,9 @@ def test_docker_sandbox_setup():
         assert sample.scores["includes"].value == CORRECT
 
 
-@skip_if_no_docker
 @pytest.mark.slow
-def test_docker_sandbox_setup_symlink():
+@pytest.mark.parametrize("runtime", get_available_runtimes())
+def test_sandbox_setup_symlink(runtime: str):
     def sample(file: str, target: str, setup: str) -> Sample:
         return Sample(
             input=f"Does the file '{file}' exist? Answer {SUCCESS} or {NOT_FOUND}",
@@ -112,7 +122,7 @@ def test_docker_sandbox_setup_symlink():
         dataset=dataset,
         solver=check_file(expected_content="hello world"),
         scorer=includes(),
-        sandbox="docker",
+        sandbox=runtime,
     )
 
     log = eval(task, model="mockllm/model")[0]
@@ -124,15 +134,15 @@ def test_docker_sandbox_setup_symlink():
         )
 
 
-@skip_if_no_docker
 @pytest.mark.slow
-def test_docker_sandbox_setup_fail_on_error():
+@pytest.mark.parametrize("runtime", get_available_runtimes())
+def test_sandbox_setup_fail_on_error(runtime: str):
     task = Task(
         dataset=[
             Sample(input="Say hello.", setup=SANDBOX_SETUP_ERROR_FILE),
             Sample(input="Say hello.", setup=SANDBOX_SETUP_FILE),
         ],
-        sandbox="docker",
+        sandbox=runtime,
     )
 
     # fail_on_error=True (entire eval fails)
@@ -169,4 +179,4 @@ def test_is_dockerfile():
 
 
 if __name__ == "__main__":
-    test_docker_sandbox_setup()
+    test_sandbox_setup("docker")

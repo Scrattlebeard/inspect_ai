@@ -76,9 +76,10 @@ def safe_cleanup_auto_compose(file: str | None) -> None:
 
 AUTO_COMPOSE_YAML = ".compose.yaml"
 
-COMPOSE_COMMENT = """# inspect auto-generated compose file for podman
+COMPOSE_COMMENT = """# inspect auto-generated compose file
 # (will be removed when task is complete)"""
 
+# Use full registry path for Podman compatibility
 COMPOSE_GENERIC_YAML = f"""{COMPOSE_COMMENT}
 services:
   default:
@@ -107,4 +108,3 @@ def auto_compose_file(contents: str, parent: str = "") -> str:
     with open(path, "w", encoding="utf-8") as f:
         f.write(contents)
     return Path(path).resolve().as_posix()
-

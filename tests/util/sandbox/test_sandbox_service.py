@@ -2,7 +2,7 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-from test_helpers.utils import skip_if_no_docker
+from test_helpers.utils import is_docker_installed, is_podman_installed
 
 from inspect_ai import Task, eval
 from inspect_ai.solver import Generate, Solver, TaskState, solver
@@ -11,15 +11,25 @@ from inspect_ai.util._background import background
 from inspect_ai.util._sandbox.service import sandbox_service
 
 
+def get_available_runtimes():
+    """Get list of available container runtimes for parameterization."""
+    runtimes = []
+    if is_docker_installed():
+        runtimes.append("docker")
+    if is_podman_installed():
+        runtimes.append("podman")
+    return runtimes
+
+
 @pytest.mark.slow
-@skip_if_no_docker
+@pytest.mark.parametrize("runtime", get_available_runtimes())
 @pytest.mark.parametrize("user", ["root", "nonroot", None])
-def test_sandbox_service(user: str | None):
+def test_sandbox_service(runtime: str, user: str | None):
     log = eval(
         Task(solver=math_service(user)),
         model="mockllm/model",
         sandbox=(
-            "docker",
+            runtime,
             str(Path(__file__).parent / "compose.sandbox-service.yaml"),
         ),
     )[0]

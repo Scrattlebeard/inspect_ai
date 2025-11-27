@@ -3,6 +3,8 @@ from inspect_ai._util.error import PrerequisiteError
 from inspect_ai.util._display import display_type
 from inspect_ai.util._subprocess import subprocess
 
+from .runtime import ContainerRuntime
+
 INSPECT_WEB_BROWSER_IMAGE_DOCKERHUB_DEPRECATED = "aisiuk/inspect-web-browser-tool"
 
 INSPECT_WEB_BROWSER_IMAGE_DEPRECATED = "inspect_web_browser"
@@ -18,16 +20,23 @@ INTERNAL_IMAGES = {
 }
 
 
-async def is_internal_image_built(image: str) -> bool:
+async def is_internal_image_built(image: str, runtime: ContainerRuntime) -> bool:
     result = await subprocess(
-        ["docker", "images", "--filter", f"reference={image}", "--format", "json"]
+        [
+            runtime.cli_command,
+            "images",
+            "--filter",
+            f"reference={image}",
+            "--format",
+            "json",
+        ]
     )
     return len(result.stdout.strip()) > 0
 
 
-async def build_internal_image(image: str) -> None:
+async def build_internal_image(image: str, runtime: ContainerRuntime) -> None:
     args = [
-        "docker",
+        runtime.cli_command,
         "build",
         "--tag",
         image,
@@ -41,7 +50,9 @@ async def build_internal_image(image: str) -> None:
         capture_output=False,
     )
     if not result.success:
-        raise PrerequisiteError(f"Unexpected error building Docker image '{image}'")
+        raise PrerequisiteError(
+            f"Unexpected error building {runtime.name} image '{image}'"
+        )
 
 
 def is_internal_image(image: str) -> bool:

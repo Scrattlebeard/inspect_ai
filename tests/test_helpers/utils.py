@@ -243,8 +243,20 @@ def skip_if_github_action(func):
 
 
 def skip_if_no_docker(func):
+    return pytest.mark.skipif(
+        not is_docker_installed(), reason="Test doesn't work without Docker installed."
+    )(func)
+
+
+def skip_if_no_podman(func):
+    return pytest.mark.skipif(
+        not is_podman_installed(), reason="Test doesn't work without Podman installed."
+    )(func)
+
+
+def is_docker_installed() -> bool:
     try:
-        is_docker_installed = (
+        return (
             subprocess.run(
                 ["docker", "--version"],
                 check=False,
@@ -254,11 +266,38 @@ def skip_if_no_docker(func):
             == 0
         )
     except FileNotFoundError:
-        is_docker_installed = False
+        return False
 
-    return pytest.mark.skipif(
-        not is_docker_installed, reason="Test doesn't work without Docker installed."
-    )(func)
+
+def is_podman_installed() -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["podman", "--version"],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ).returncode
+            == 0
+        )
+    except FileNotFoundError:
+        return False
+
+
+def skip_if_no_container_runtime(runtime: str):
+    """Skip test if the specified container runtime is not installed."""
+    if runtime == "docker":
+        return pytest.mark.skipif(
+            not is_docker_installed(),
+            reason="Test doesn't work without Docker installed.",
+        )
+    elif runtime == "podman":
+        return pytest.mark.skipif(
+            not is_podman_installed(),
+            reason="Test doesn't work without Podman installed.",
+        )
+    else:
+        raise ValueError(f"Unknown container runtime: {runtime}")
 
 
 def skip_if_async_backend(backend):

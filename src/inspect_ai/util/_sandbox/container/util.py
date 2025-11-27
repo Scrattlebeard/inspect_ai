@@ -13,6 +13,7 @@ from .config import (
     is_dockerfile,
     resolve_compose_file,
 )
+from .runtime import ContainerRuntime
 
 logger = getLogger(__name__)
 
@@ -57,7 +58,7 @@ class ComposeProject:
         else:
             config = resolve_compose_file()
 
-        # this could be a cleanup where docker has tracked a .compose.yaml file
+        # this could be a cleanup where the runtime has tracked a .compose.yaml file
         # as part of its ConfigFiles and passed it back to us -- we in the
         # meantime have cleaned it up so we re-create it here as required
         ensure_auto_compose_file(config)
@@ -86,20 +87,25 @@ class ComposeProject:
             return self.name == other.name
 
 
-def task_project_name(task: str) -> str:
-    # ensure that task conforms to docker project name constraints
+def task_project_name(task: str, runtime: ContainerRuntime) -> str:
+    """Generate a unique project name for a task."""
+    # ensure that task conforms to project name constraints
     task = task.lower()
     task = re.sub(r"[^a-z\d\-_]", "-", task)
     task = re.sub(r"-+", "-", task)
     if len(task) == 0:
         task = "task"
 
-    # _- breaks docker project name constraints so we strip trailing underscores.
-    return f"inspect-{task[:12].rstrip('_')}-i{uuid().lower()[:6]}"
+    # _- breaks project name constraints so we strip trailing underscores.
+    return (
+        f"inspect-{task[:12].rstrip('_')}-{runtime.project_suffix}{uuid().lower()[:6]}"
+    )
 
 
-inspect_project_pattern = r"^inspect-[a-z\d\-_]*-i[a-z\d]{6,}$"
+def make_inspect_project_pattern(suffix: str) -> str:
+    return rf"^inspect-[a-z\d\-_]*-{suffix}[a-z\d]{{6,}}$"
 
 
-def is_inspect_project(name: str) -> bool:
-    return re.match(inspect_project_pattern, name) is not None
+def is_inspect_project(name: str, runtime: ContainerRuntime) -> bool:
+    pattern = make_inspect_project_pattern(runtime.project_suffix)
+    return re.match(pattern, name) is not None

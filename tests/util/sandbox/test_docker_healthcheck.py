@@ -1,6 +1,6 @@
 import pytest
 
-from inspect_ai.util._sandbox.docker.service import (
+from inspect_ai.util._sandbox.container.service import (
     ComposeService,
     parse_duration,
     service_healthcheck_time,

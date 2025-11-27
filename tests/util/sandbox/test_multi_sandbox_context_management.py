@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from test_helpers.utils import skip_if_no_docker
+from test_helpers.utils import is_docker_installed, is_podman_installed
 
 from inspect_ai import Task, eval
 from inspect_ai.dataset import Sample
@@ -12,6 +12,16 @@ from inspect_ai.util import sandbox
 from inspect_ai.util._sandbox.context import sandbox_default
 
 CURRENT_DIRECTORY = Path(__file__).resolve().parent
+
+
+def get_available_runtimes():
+    """Get list of available container runtimes for parameterization."""
+    runtimes = []
+    if is_docker_installed():
+        runtimes.append("docker")
+    if is_podman_installed():
+        runtimes.append("podman")
+    return runtimes
 
 
 @tool
@@ -86,9 +96,9 @@ def verify_actions() -> Solver:
     return solve
 
 
-@skip_if_no_docker
 @pytest.mark.slow
-def test_docker_compose_multiple_services_write_file():
+@pytest.mark.parametrize("runtime", get_available_runtimes())
+def test_compose_multiple_services_write_file(runtime: str):
     task = Task(
         dataset=[Sample(input="test dummy input")],
         solver=[
@@ -105,7 +115,7 @@ def test_docker_compose_multiple_services_write_file():
             verify_actions(),
         ],
         sandbox=(
-            "docker",
+            runtime,
             str(
                 CURRENT_DIRECTORY
                 / "docker_compose_multiple_services/docker-compose.yaml"

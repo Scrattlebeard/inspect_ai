@@ -42,7 +42,7 @@ def service_healthcheck_time(service: ComposeService) -> int:
     The total time is:
     (retries * (interval + timeout))
 
-    Default values (from Docker documentation):
+    Default values (from Docker/Podman documentation):
     - retries: 3
     - interval: 30s
     - timeout: 30s
@@ -72,7 +72,7 @@ class Duration:
 
 
 def parse_duration(duration_str: str) -> Duration:
-    """Parse a Docker compose style duration string."""
+    """Parse a compose style duration string."""
     if not duration_str:
         return Duration(0)
 

@@ -15,10 +15,8 @@ from inspect_ai.util._concurrency import concurrency as concurrency_manager
 from inspect_ai.util._display import display_type, display_type_plain
 from inspect_ai.util._subprocess import ExecResult, subprocess
 
-from .prereqs import (
-    DOCKER_COMPOSE_REQUIRED_VERSION_PULL_POLICY,
-    validate_docker_compose,
-)
+from .prereqs import get_compose_command
+from .runtime import ContainerRuntime
 from .service import ComposeService, services_healthcheck_time
 from .util import ComposeProject, is_inspect_project
 
@@ -29,9 +27,10 @@ COMPOSE_WAIT = 120
 
 
 async def compose_up(
-    project: ComposeProject, services: dict[str, ComposeService]
+    project: ComposeProject,
+    services: dict[str, ComposeService],
+    runtime: ContainerRuntime,
 ) -> ExecResult[str]:
-    # compute the maximum amount of time we will
     up_command = ["up", "--detach", "--wait"]
 
     # are there healthchecks in the service definitions? if so then peg our timeout
@@ -39,34 +38,42 @@ async def compose_up(
     healthcheck_time = services_healthcheck_time(services)
     if healthcheck_time > 0:
         timeout: int = healthcheck_time
-        trace_message(logger, "Docker", "Docker services heathcheck timeout: {timeout}")
+        trace_message(
+            logger,
+            runtime.name,
+            f"{runtime.name} services healthcheck timeout: {timeout}",
+        )
     else:
         timeout = COMPOSE_WAIT
 
     # align global wait timeout to maximum healthcheck timeout
     up_command.extend(["--wait-timeout", str(timeout + 1)])
 
-    # Start the environment. Note that we don't check the result because docker will
+    # Start the environment. Note that we don't check the result because compose will
     # return a non-zero exit code for services that exit (even successfully) when
-    # passing the --wait flag (see https://github.com/docker/compose/issues/10596).
-    # In practice, we will catch any errors when calling compose_check_running()
-    # immediately after we call compose_up().
-    result = await compose_command(up_command, project=project, timeout=timeout)
+    # passing the --wait flag. In practice, we will catch any errors when calling
+    # compose_check_running() immediately after we call compose_up().
+    result = await compose_command(
+        up_command, project=project, runtime=runtime, timeout=timeout
+    )
     return result
 
 
-async def compose_down(project: ComposeProject, quiet: bool = True) -> None:
+async def compose_down(
+    project: ComposeProject, runtime: ContainerRuntime, quiet: bool = True
+) -> None:
     # set cwd to config file directory
     cwd = os.path.dirname(project.config) if project.config else None
 
-    # shut down docker containers. default internal timeout is 10 seconds
-    # but we've seen reports of this handing, so add a proess timeout
+    # shut down containers. default internal timeout is 10 seconds
+    # but we've seen reports of this hanging, so add a process timeout
     # of 60 seconds for belt and suspenders
     TIMEOUT = 60
     try:
         result = await compose_command(
             ["down", "--volumes"],
             project=project,
+            runtime=runtime,
             cwd=cwd,
             timeout=TIMEOUT,
             capture_output=quiet,
@@ -74,19 +81,21 @@ async def compose_down(project: ComposeProject, quiet: bool = True) -> None:
         )
 
         if not result.success:
-            msg = f"Failed to stop docker service {result.stderr}"
+            msg = f"Failed to stop {runtime.name.lower()} service {result.stderr}"
             logger.warning(msg)
 
     except TimeoutError:
         logger.warning(
-            f"Docker compose down for project '{project.name}' timed out after {TIMEOUT} seconds."
+            f"{runtime.name} compose down for project '{project.name}' timed out after {TIMEOUT} seconds."
         )
 
     try:
-        await compose_cleanup_images(project=project, cwd=cwd, timeout=TIMEOUT)
+        await compose_cleanup_images(
+            project=project, runtime=runtime, cwd=cwd, timeout=TIMEOUT
+        )
     except TimeoutError:
         logger.warning(
-            f"Docker image cleanup for project '{project.name}' timed out after {TIMEOUT} seconds."
+            f"{runtime.name} image cleanup for project '{project.name}' timed out after {TIMEOUT} seconds."
         )
 
 
@@ -94,12 +103,14 @@ async def compose_cp(
     src: str,
     dest: str,
     project: ComposeProject,
+    runtime: ContainerRuntime,
     cwd: str | Path | None = None,
     output_limit: int | None = None,
 ) -> None:
     result = await compose_command(
         ["cp", "-L", "--", src, dest],
         project=project,
+        runtime=runtime,
         timeout=120,  # 2-minute timeout for file copies
         cwd=cwd,
         output_limit=output_limit,
@@ -110,11 +121,15 @@ async def compose_cp(
 
 
 async def compose_check_running(
-    services: list[str], project: ComposeProject
+    services: list[str], project: ComposeProject, runtime: ContainerRuntime
 ) -> list[str]:
     # Check to ensure that the status of containers is healthy
-    running_services = await compose_ps(project=project, status="running")
-    exited_services = await compose_ps(project=project, status="exited")
+    running_services = await compose_ps(
+        project=project, runtime=runtime, status="running"
+    )
+    exited_services = await compose_ps(
+        project=project, runtime=runtime, status="exited"
+    )
     successful_services = running_services + [
         service for service in exited_services if service["ExitCode"] == 0
     ]
@@ -133,18 +148,21 @@ async def compose_check_running(
 
 async def compose_ps(
     project: ComposeProject,
+    runtime: ContainerRuntime,
     status: Literal[
         "paused", "restarting", "removing", "running", "dead", "created", "exited"
     ]
     | None = None,
-    all: bool = False,
+    include_all: bool = False,
 ) -> list[dict[str, Any]]:
     command = ["ps", "--format", "json"]
-    if all:
+    if include_all:
         command.append("--all")
     if status:
         command = command + ["--status", status]
-    result = await compose_command(command, project=project, timeout=60)
+    result = await compose_command(
+        command, project=project, runtime=runtime, timeout=60
+    )
     if not result.success:
         msg = f"Error querying for running services: {result.stderr}"
         raise RuntimeError(msg)
@@ -158,26 +176,31 @@ async def compose_ps(
         return []
 
 
-async def compose_build(project: ComposeProject, capture_output: bool = False) -> None:
+async def compose_build(
+    project: ComposeProject, runtime: ContainerRuntime, capture_output: bool = False
+) -> None:
     result = await compose_command(
         ["build"],
         project=project,
+        runtime=runtime,
         timeout=None,  # no timeout for build
         capture_output=capture_output,
     )
     if not result.success:
-        msg = "Failed to build docker containers"
+        msg = f"Failed to build {runtime.name.lower()} containers"
         raise PrerequisiteError(msg)
 
 
 async def compose_pull(
-    service: str, project: ComposeProject, capture_output: bool = False
+    service: str,
+    project: ComposeProject,
+    runtime: ContainerRuntime,
+    capture_output: bool = False,
 ) -> ExecResult[str]:
-    await validate_docker_compose(DOCKER_COMPOSE_REQUIRED_VERSION_PULL_POLICY)
-
     return await compose_command(
-        ["pull", "--ignore-buildable", "--policy", "missing", service],
+        ["pull", service],
         project=project,
+        runtime=runtime,
         timeout=None,  # no timeout for pull
         capture_output=capture_output,
     )
@@ -187,6 +210,7 @@ async def compose_exec(
     command: list[str],
     *,
     project: ComposeProject,
+    runtime: ContainerRuntime,
     timeout: int | None,
     timeout_retry: bool = True,
     concurrency: bool = True,
@@ -196,6 +220,7 @@ async def compose_exec(
     return await compose_command(
         ["exec"] + command,
         project=project,
+        runtime=runtime,
         timeout=timeout,
         timeout_retry=timeout_retry,
         input=input,
@@ -205,10 +230,16 @@ async def compose_exec(
     )
 
 
-async def compose_services(project: ComposeProject) -> dict[str, ComposeService]:
-    result = await compose_command(["config"], project=project, timeout=60)
+async def compose_services(
+    project: ComposeProject, runtime: ContainerRuntime
+) -> dict[str, ComposeService]:
+    result = await compose_command(
+        ["config"], project=project, runtime=runtime, timeout=60
+    )
     if not result.success:
-        raise RuntimeError(f"Error reading docker config: {result.stderr}")
+        raise RuntimeError(
+            f"Error reading {runtime.name.lower()} config: {result.stderr}"
+        )
     return cast(dict[str, ComposeService], yaml.safe_load(result.stdout)["services"])
 
 
@@ -218,11 +249,14 @@ class Project(BaseModel):
     ConfigFiles: str | None
 
 
-async def compose_ls() -> list[Project]:
-    result = await subprocess(["docker", "compose", "ls", "--all", "--format", "json"])
+async def compose_ls(runtime: ContainerRuntime) -> list[Project]:
+    compose_cmd = get_compose_command(runtime)
+    result = await subprocess(compose_cmd + ["ls", "--all", "--format", "json"])
     if result.success:
         projects: list[dict[str, Any]] = json.loads(result.stdout)
-        projects = list(filter(lambda p: is_inspect_project(p["Name"]), projects))
+        projects = list(
+            filter(lambda p: is_inspect_project(p["Name"], runtime), projects)
+        )
         return [Project(**project) for project in projects]
     else:
         raise RuntimeError(result.stderr)
@@ -230,24 +264,28 @@ async def compose_ls() -> list[Project]:
 
 async def compose_cleanup_images(
     project: ComposeProject,
+    runtime: ContainerRuntime,
     *,
     cwd: str | None = None,
     timeout: int | None,
 ) -> None:
     # List the images that would be created for this compose
     images_result = await compose_command(
-        ["config", "--images"], project=project, timeout=timeout, cwd=cwd
+        ["config", "--images"],
+        project=project,
+        runtime=runtime,
+        timeout=timeout,
+        cwd=cwd,
     )
 
     # Remove those images explicitly
     if images_result.success:
         for image in images_result.stdout.strip().split("\n"):
-            # See if this image was created by
-            # inspect directly
+            # See if this image was created by inspect directly
             if image.startswith(project.name):
                 # see if this image is present
                 image_result = await subprocess(
-                    ["docker", "images", "-q", image],
+                    [runtime.cli_command, "images", "-q", image],
                     timeout=timeout,
                     capture_output=True,
                 )
@@ -259,12 +297,12 @@ async def compose_cleanup_images(
                 # remove the image
                 if remove_image:
                     result = await subprocess(
-                        ["docker", "rmi", image],
+                        [runtime.cli_command, "rmi", image],
                         timeout=timeout,
                         capture_output=True,
                     )
                     if not result.success:
-                        msg = f"Failed to cleanup docker image {result.stderr}"
+                        msg = f"Failed to cleanup {runtime.name.lower()} image {result.stderr}"
                         logger.warning(msg)
 
 
@@ -272,6 +310,7 @@ async def compose_command(
     command: list[str],
     *,
     project: ComposeProject,
+    runtime: ContainerRuntime,
     timeout: int | None,
     timeout_retry: bool = True,
     concurrency: bool = True,
@@ -282,49 +321,55 @@ async def compose_command(
     output_limit: int | None = None,
     ansi: Literal["never", "always", "auto"] | None = None,
 ) -> ExecResult[str]:
-    # The base docker compose command
-    compose_command = ["docker", "compose"]
+    # Get the detected compose command
+    compose_cmd = get_compose_command(runtime)
 
     # env to forward
     env = project.env if (project.env and forward_env) else {}
 
-    # ansi (apply global override)
-    if display_type_plain():
-        ansi = "never"
-    if ansi:
-        compose_command = compose_command + ["--ansi", ansi]
+    # Check if using standalone podman-compose (doesn't support --ansi or --progress)
+    is_standalone_podman_compose = compose_cmd == ["podman-compose"]
 
-    # quiet if display is none
-    if display_type() == "none":
-        compose_command = compose_command + ["--progress", "quiet"]
+    # ansi (apply global override) - not supported by standalone podman-compose
+    if not is_standalone_podman_compose:
+        if display_type_plain():
+            ansi = "never"
+        if ansi:
+            compose_cmd = compose_cmd + ["--ansi", ansi]
+
+        # quiet if display is none - not supported by standalone podman-compose
+        if display_type() == "none":
+            compose_cmd = compose_cmd + ["--progress", "quiet"]
 
     # add project scope
-    compose_command = compose_command + ["--project-name", project.name]
+    compose_cmd = compose_cmd + ["--project-name", project.name]
 
     # add config file if specified
     if project.config:
-        compose_command = compose_command + ["-f", project.config]
+        compose_cmd = compose_cmd + ["-f", project.config]
 
     # build final command
-    compose_command = compose_command + command
+    compose_cmd = compose_cmd + command
 
-    # set a concurrency limit for docker CLI invocations.
+    # set a concurrency limit for CLI invocations.
     # this should help with running more containers in parallel while avoiding hangs on some systems
     DEFAULT_CLI_CONCURRENCY = max((os.cpu_count() or 1) * 2, 4)
-    docker_cli_concurrency = int(
-        os.environ.get("INSPECT_DOCKER_CLI_CONCURRENCY", DEFAULT_CLI_CONCURRENCY)
+    cli_concurrency = int(
+        os.environ.get(runtime.concurrency_env_var, DEFAULT_CLI_CONCURRENCY)
     )
 
     # function to run command (wrapped in concurrency limiter)
     async def run_command(command_timeout: int | None) -> ExecResult[str]:
         concurrency_ctx = (
-            concurrency_manager("docker-cli", docker_cli_concurrency, visible=False)
+            concurrency_manager(
+                f"{runtime.name.lower()}-cli", cli_concurrency, visible=False
+            )
             if concurrency
             else contextlib.nullcontext()
         )
         async with concurrency_ctx:
             result = await subprocess(
-                compose_command,
+                compose_cmd,
                 input=input,
                 cwd=cwd,
                 env=env,
@@ -335,16 +380,7 @@ async def compose_command(
             )
             return result
 
-    # we have observed underlying unreliability in docker compose in some linux
-    # environments on EC2 -- this exhibits in very simple commands (e.g. compose config)
-    # simply never returning. this tends to happen when we know there is a large
-    # number of commands in flight (task/sample init) so could be some sort of
-    # timing issue / race condition in the docker daemon. we've also observed that
-    # these same commands succeed if you just retry them. therefore, we add some
-    # extra resiliance by retrying commands with a timeout once. we were observing
-    # commands hanging at a rate of ~ 1/1000, so we retry up to twice (tweaking the
-    # retry time down) to make the odds of hanging vanishingly small
-
+    # retry logic for timeout handling
     if timeout is not None:
         MAX_RETRIES = 2
         retries = 0
@@ -358,11 +394,11 @@ async def compose_command(
                 retries += 1
                 if timeout_retry and (retries <= MAX_RETRIES):
                     logger.info(
-                        f"Retrying docker compose command: {shlex.join(compose_command)}"
+                        f"Retrying {runtime.name.lower()} compose command: {shlex.join(compose_cmd)}"
                     )
                 else:
                     raise TimeoutError(
-                        f"Docker compose command '{command}' timed out after {timeout} seconds"
+                        f"{runtime.name} compose command '{command}' timed out after {timeout} seconds"
                     ) from e
 
     else:
