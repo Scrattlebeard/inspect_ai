@@ -68,6 +68,16 @@ async def validate_docker_compose(
     )
 
 
+INSTALL_HELP = """
+Option 1 - Install Docker: https://docs.docker.com/engine/install/
+Option 2 - Use Podman with Docker compatibility:
+  1. Install podman, podman-docker, and docker-compose
+     (e.g. apt install podman podman-docker docker-compose)
+  2. Enable socket: systemctl --user enable --now podman.socket
+  3. Set DOCKER_HOST=unix:///run/user/$(id -u)/podman/podman.sock
+"""
+
+
 async def validate_version(
     cmd: list[str],
     parse_fn: Callable[[str], semver.Version],
@@ -87,20 +97,19 @@ async def validate_version(
             logger.warning(f"Unexpected error executing docker: {ex}")
 
         raise PrerequisiteError(
-            "ERROR: Docker sandbox environments require Docker Engine\n\n"
-            + "Install: https://docs.docker.com/engine/install/"
+            f"ERROR: Docker sandbox environments require {feature}\n" + INSTALL_HELP
         )
 
     if not result.success:
         raise PrerequisiteError(
-            "ERROR: Docker sandbox environments require a working Docker Engine\n\n"
-            + f"{cmd[0]} exited with return code {result.returncode} when executing: {shlex.join(cmd)}\n"
-            + result.stderr
+            f"ERROR: Docker sandbox environments require a working {feature}\n\n"
+            f"{cmd[0]} exited with return code {result.returncode} when executing: {shlex.join(cmd)}\n"
+            f"{result.stderr}\n" + INSTALL_HELP
         )
 
     # validate version
     if version.compare(required_version) < 0:
         raise PrerequisiteError(
-            f"ERROR: Docker sandbox environments require {feature} >= {required_version} (current: {version})\n\n"
-            + "Upgrade: https://docs.docker.com/engine/install/"
+            f"ERROR: Docker sandbox environments require {feature} >= {required_version} (current: {version})\n"
+            + INSTALL_HELP
         )
