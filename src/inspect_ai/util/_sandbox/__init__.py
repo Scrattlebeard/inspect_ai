@@ -2,6 +2,7 @@
 
 from .context import sandbox, sandbox_default, sandbox_with
 from .docker.docker import DockerSandboxEnvironment  # noqa: F401
+from .podman.podman import PodmanSandboxEnvironment  # noqa: F401
 from .environment import (
     SandboxConnection,
     SandboxEnvironment,
